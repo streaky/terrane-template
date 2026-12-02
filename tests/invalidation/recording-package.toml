@@ -1,0 +1,23 @@
+package = "consumer-regression"
+artifact = "executable"
+
+[namespaces]
+consumer-regression = "src"
+
+[profile]
+capabilities = ["filesystem"]
+
+[terrane-dependencies.streaky.template]
+path = "../.."
+
+[consumers.literal]
+# Record wire traffic in the test workspace without changing either message.
+command = "/bin/sh"
+args = ["-c", '''
+set -eu
+IFS= read -r consumer < consumer-executable
+cat > consumer-request.json
+"$consumer" "$@" < consumer-request.json > consumer-response.json
+cat consumer-response.json
+''', "record-template-consumer", "--namespace", "generated/regression/literal", "--root", "templates", "--template", "literal.txt"]
+declarations = ["/consumer-regression::main"]

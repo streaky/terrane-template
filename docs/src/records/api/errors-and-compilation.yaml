@@ -144,18 +144,25 @@ documentation:
         turns failures into empty output.
     - type: markdown
       markdown: |-
-        Generator-support APIs are public so generated namespaces and the native consumer can
-        call them: `generate-template-function(program, function-name)` emits one renderer;
-        `generate-template-unit(namespace, programs, runtime-roots)` emits a complete unit and
-        factory with required imports. Single-renderer output declares `throws throwable`;
-        callers assembling a unit themselves must import `throwable` from `/core/errors`
-        and its referenced support symbols. Prefer complete-unit generation for this reason.
-        Complete-unit generation requires distinct program names; duplicate names raise
-        `template-error` instead of silently replacing an earlier registration.
-        For separate source files, `generate-template-renderer` emits a renderer with its
-        namespace and imports; `generate-template-registry` emits the matching factory.
-        Both validate parsed inputs. `template-identifier-valid(value)` shares the
-        identifier grammar, and `template-include-name(token)` validates an include token
+        Use `generate-template-unit(namespace, programs, runtime-roots)` for a single file
+        containing the factory, imports, and renderers. It validates the parsed programs
+        and rejects duplicate template names with `template-error`.
+
+        For separate files, `generate-template-renderer(namespace, program, function-name)`
+        validates the parsed program and emits its imports and a non-public renderer.
+        Generate the factory in the same namespace with
+        `generate-template-registry(namespace, names, function-names, runtime-roots)`.
+        The registry pairs each template name with the renderer at the same index;
+        unequal list lengths and duplicate template names raise `template-error`.
+        Distinct template names may register the same renderer; both call that function.
+
+        `generate-template-function(program, function-name)` validates the program but
+        emits only the function declaration and body. If assembling the file yourself,
+        import `throwable` from `/core/errors` and the support symbols the body uses.
+        All caller-supplied renderer names must be single Terrane function identifiers,
+        not qualified names, expressions, or names reserved by the generated code (such
+        as `make-template-engine` and `template-engine`). `template-identifier-valid(value)`
+        checks template identifier syntax; `template-include-name(token)` validates an include token
         and returns its literal filename. Parser, evaluator, and generator implementation
         helpers are private to the package namespace.
   sections: []

@@ -26,9 +26,11 @@
   `tool = "streaky/template::template"` with canonical
   `[terrane-dependencies.streaky.template]` dependencies. Terrane builds the exported
   tool automatically; remove calls to the deleted `build-consumer.sh`.
-- Reuse generated source when consumer arguments and loaded template inputs are
-  unchanged. Rebuilding the application after entry/include edits regenerates the
-  affected compiled templates through ordinary consumer preparation.
+- Emit one named renderer per reachable template and a separate registry with
+  `generate-template-renderer` and `generate-template-registry`. Unchanged renderers
+  can be reused by reference after a partial edit. `generate-template-function`
+  now rejects invalid renderer names. The build-time consumer requires `entropy`
+  for the SHA-256 operations; applications do not need it to render templates.
 - Keep compiler diagnostics visible when consumer protocol test setup cannot build
   the generator, while capturing the reported executable path from stdout.
 - Give `template-value` a standard `to-string` representation shared by interpolation,

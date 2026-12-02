@@ -2,6 +2,7 @@ namespace template-compiled-tests
 
 from /core/collections import list
 from /core/documents import document-value
+from /core/documents/json import default-json-options, parse-json
 from /core/filesystem import
     filesystem, filesystem-capability, filesystem-create-directories,
     filesystem-create-temporary-directory, filesystem-list-directory, filesystem-metadata, filesystem-read-bounded,
@@ -66,6 +67,21 @@ private function read-fixture-file bytes; authority filesystem, location string
     if result.failed
         throw instance test-infrastructure-failure; 'cannot read ' + location + ': ' + result.message
     return result.data
+
+private function read-fixture-json document-value; authority filesystem, location string
+    contents = read-fixture-file; authority, location
+    parsed = parse-json; (contents.decode; utf8), (default-json-options;)
+    if parsed.failed
+        fail; 'invalid consumer transcript in ' + location + ': ' + parsed.message
+    return parsed.value
+
+private function recorded-response document-value; authority filesystem, workspace string, parent-id string, child-id string
+    request = read-fixture-json; authority, workspace + '/consumer-request.json'
+    preparation = request.field; 'preparation'
+    offers = preparation.value.field; 'reusable_sources'
+    assert-equal-string; (offers.value.field; parent-id).value.kind, 'map'
+    assert-equal-string; (offers.value.field; child-id).value.kind, 'map'
+    return read-fixture-json; authority, workspace + '/consumer-response.json'
 
 private function replace-template; authority filesystem, location string, contents bytes
     saved = filesystem-write-atomic; authority, (instance path; location), contents
@@ -154,11 +170,14 @@ function test-consumer-reuses-renderers-by-reference throws throwable;
     assert; (message.value.scalar.contains; 'template not found: partial.txt')
     assert; (message.value.scalar.contains; 'included by template literal.txt at byte 2')
 
-private function check-transitive-include-invalidation; source string, workspace string
+private function check-transitive-include-invalidation; source string, workspace string, consumer string
     authority = filesystem-capability;
     prepare-fixture-directory; authority, workspace + '/src'
     prepare-fixture-directory; authority, workspace + '/templates'
-    for relative in (list; 'package.toml', 'src/main.trn', 'templates/literal.txt', 'templates/partial.txt')
+    manifest = read-fixture-file; authority, source + '/recording-package.toml'
+    replace-template; authority, workspace + '/package.toml', manifest
+    replace-template; authority, workspace + '/consumer-executable', ((consumer + "\n").encode; utf8)
+    for relative in (list; 'src/main.trn', 'templates/literal.txt', 'templates/partial.txt')
         stage-consumer-fixture; authority, source, workspace, relative
     pin-fixture-mtime; workspace + '/templates/partial.txt'
     state = workspace + '/.trn/consumer-state/build/literal/'
@@ -177,18 +196,37 @@ private function check-transitive-include-invalidation; source string, workspace
     assert-equal-bytes; (render-consumer-regression; workspace), b'first\nfirst\n'
     files-with-include = directory-entries; authority, generated
     assert-equal-int; files-with-include.length, 4
-    assert-equal-string; (added-renderer; files-with-include, parent), 'render-templates-partial-txt.trn'
+    parent-id = 'render-templates-literal-txt'
+    child-id = 'render-templates-partial-txt'
+    assert-equal-string; parent, parent-id + '.trn'
+    assert-equal-string; (added-renderer; files-with-include, parent), child-id + '.trn'
     registry-with-include = read-fixture-file; authority, registry
     parent-with-include = read-fixture-file; authority, generated + parent
+
+    // Both units must be offered and returned without bodies on an unchanged build.
+    assert-equal-bytes; (render-consumer-regression; workspace), b'first\nfirst\n'
+    warm = recorded-response; authority, workspace, parent-id, child-id
+    assert-bodyless-hit; (renderer-unit; warm, parent-id)
+    assert-bodyless-hit; (renderer-unit; warm, child-id)
 
     // Change only the included file, keeping its byte length and mtime.
     replace-template; authority, partial, b'other'
     pin-fixture-mtime; partial
     assert-equal-bytes; (render-consumer-regression; workspace), b'other\nother\n'
+    edited = recorded-response; authority, workspace, parent-id, child-id
+    assert-bodyless-hit; (renderer-unit; edited, parent-id)
+    edited-child = renderer-unit; edited, child-id
+    assert; (edited-child.field; 'reuse').failed
+    edited-source = edited-child.field; 'source'
+    assert-equal-string; edited-source.value.kind, 'string'
+    assert; (edited-source.value.scalar.contains; 'other')
     assert-equal-bytes; (read-fixture-file; authority, generated + parent), parent-with-include
     assert-equal-bytes; (read-fixture-file; authority, registry), registry-with-include
 
     assert-equal-bytes; (render-consumer-regression; workspace), b'other\nother\n'
+    rebuilt = recorded-response; authority, workspace, parent-id, child-id
+    assert-bodyless-hit; (renderer-unit; rebuilt, parent-id)
+    assert-bodyless-hit; (renderer-unit; rebuilt, child-id)
     assert-equal-bytes; (read-fixture-file; authority, registry), registry-with-include
 
     replace-template; authority, literal, entry
@@ -203,10 +241,11 @@ private function check-transitive-include-invalidation; source string, workspace
 
 function test-transitive-include-only-invalidation throws throwable;
     root = consumer-test-suite-root;
+    consumer = build-consumer-test-fixture; root + '/../../consumer/package.toml'
     source = root + '/../invalidation'
     cache = root + '/../../.trn'
     authority = filesystem-capability;
     prepare-fixture-directory; authority, cache
     # Keep the staged manifest two levels below the library, but isolate each run.
     workspace = filesystem-create-temporary-directory; authority, (instance path; cache)
-    check-transitive-include-invalidation; source, (workspace.location;).text
+    check-transitive-include-invalidation; source, (workspace.location;).text, consumer

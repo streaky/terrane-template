@@ -5,7 +5,7 @@ artifact = "executable"
 streaky-template-consumer = "src"
 
 [profile]
-# /core/random provides SHA-256 for path identities that exceed the filename limit.
+# /core/random supplies SHA-256 for template freshness and overlong renderer filenames.
 capabilities = ["filesystem", "process", "entropy"]
 
 [terrane-dependencies.streaky.template]

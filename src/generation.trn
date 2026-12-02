@@ -64,7 +64,7 @@ private function namespace-source string; output-namespace string
             throw template-error; 'invalid output namespace'
     return 'namespace ' + output-namespace + "\n"
 
-private function check-renderer-name; function-name ref string
+private function check-renderer-name; function-name string
     # A generated registration must interpolate a single identifier, never an expression.
     if function-name.bytes.length == 0
         throw template-error; 'invalid renderer function name'
@@ -88,6 +88,19 @@ private function check-renderer-name; function-name ref string
             previous-joiner = false
     if needs-letter
         throw template-error; 'invalid renderer function name'
+    switch function-name
+        # Declaration reservations and tokens that cannot be bare callback references.
+        case 'function', 'instance', 'self', 'this', 'true', 'false', 'none', 'await', 'move', 'not', 'ref', 'rust', 'select', 'unsafe'
+            throw template-error; 'invalid renderer function name'
+        case 'from', 'to', 'bool', 'int', 'float', 'string', 'bytes'
+            throw template-error; 'invalid renderer function name'
+        case 'int8', 'int16', 'int32', 'int64', 'int128', 'uint8', 'uint16', 'uint32', 'uint64', 'uint128', 'float32', 'float64'
+            throw template-error; 'invalid renderer function name'
+        # The factory and its local engine, plus all possible generated renderer imports.
+        case 'make-template-engine', 'engine', 'throwable', 'template-engine', 'template-value', 'check-template-depth'
+            throw template-error; 'renderer function name conflicts with generated code: ' + function-name
+        case 'template-error', 'empty-value', 'bool-value', 'template-loop-context', 'text-value', 'format-template-value', 'template-lookup', 'template-field'
+            throw template-error; 'renderer function name conflicts with generated code: ' + function-name
 
 private function check-unique-template-name; names mutable ref (map of string, bool), name string
     check-template-name; name

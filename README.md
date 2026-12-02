@@ -129,6 +129,10 @@ returns a renderer reference, not its source. A partial-only edit therefore rege
 the partial, not its parents. Terrane keeps one `manifest.json` beside the renderers
 in `.trn/generated/<consumer>/`; `person.html` produces `render-templates-person-html.trn`.
 
+Upgrading from the whole-unit cache? With no build running, you can remove
+`.trn/consumer-state/build/<consumer>/source.json` in the consuming application.
+The template tool no longer reads it. Leave other consumers' state alone.
+
 Name, identifier, and dotted-path validation scan borrowed UTF-8 byte views
 without allocating encoded buffers or splitting paths. Parsing still retains a
 byte buffer for indexed delimiter lookahead and byte-range decoding; expression

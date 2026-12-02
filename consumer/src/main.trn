@@ -7,7 +7,6 @@ from /core/codecs import encode-hex
 from /core/documents import
     document-map-entries, document-value, make-document-integer, make-document-list,
     make-document-map, make-document-none, make-document-string
-from /core/output import print
 from /core/errors import throwable
 from /core/process import arguments
 from /core/random import digest-bytes, sha256
@@ -137,6 +136,7 @@ private function generate; request document-value
     while program-index < names.length
         name = names[program-index]
         id = renderer-id; name
+        include-offset = ''
         try
             source = loader.load; name
             digest string = ''
@@ -155,11 +155,10 @@ private function generate; request document-value
                 for token in program.tokens
                     if token.kind == 'include'
                         child = template-include-name; token
-                        try
-                            check-template-name; child
-                        catch throwable as error
-                            fail; error.message + '; included by template ' + name + ' at byte ' + token.offset
-                        includes.append; (instance literal-include; child, ('' + token.offset))
+                        include-offset = '' + token.offset
+                        check-template-name; child
+                        includes.append; (instance literal-include; child, include-offset)
+                        include-offset = ''
                 output.source = generate-template-renderer; output-namespace, program, id
                 if supports-reuse
                     output.metadata = renderer-metadata; digest, output-namespace, includes
@@ -172,7 +171,9 @@ private function generate; request document-value
             outputs.append; move output
         catch throwable as error
             diagnostic = error.message
-            if not (diagnostic.contains.start; 'template ' + name + ' at byte ')
+            if include-offset != ''
+                diagnostic = diagnostic + '; included by template ' + name + ' at byte ' + include-offset
+            else if not (diagnostic.contains.start; 'template ' + name + ' at byte ')
                 diagnostic = 'template ' + name + ': ' + diagnostic
             if parents[program-index] != ''
                 diagnostic = diagnostic + '; included by template ' + parents[program-index] + ' at byte ' + offsets[program-index]

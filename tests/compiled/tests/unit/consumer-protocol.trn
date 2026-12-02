@@ -2,11 +2,16 @@ namespace template-compiled-tests
 
 from /core/collections import list, range
 from /core/testing import
-    assert, assert-equal-int, assert-equal-string, fail, test-compiler, test-infrastructure-failure, test-package-root
+    assert, assert-equal-int, assert-equal-string, fail, temporary-directory, test-compiler, test-infrastructure-failure, test-package-root
 from /core/process import environment
 from /core/process/child import process-options, run-process
 from /core/documents import document-value
 from /core/documents/json import parse-json, default-json-options
+from /core/errors import throwable
+from /core/filesystem import
+    filesystem-capability, filesystem-create-directories, filesystem-create-temporary-directory,
+    filesystem-write-atomic
+from /core/filesystem/paths import path
 
 function consumer-process-succeeded bool; code int|none
     if code != none
@@ -42,7 +47,16 @@ function build-consumer-test-fixture string; manifest string
         for key in allowed
             if entry.name.is-text and entry.name.text == key
                 options.environment.append; entry
-    built = run-process; compiler, (list; 'build', manifest), options, timeout-ms = 120000
+    args = list; 'build', manifest
+    if manifest.contains.end; '/consumer/package.toml'
+        scratch = temporary-directory;
+        if scratch != none
+            suite = consumer-test-suite-root;
+            args = list; suite + '/tests/shared-consumer.sh', compiler, suite + '/../..', scratch
+            compiler = '/bin/sh'
+        else
+            throw instance test-infrastructure-failure; 'consumer build requires a test temporary directory'
+    built = run-process; compiler, args, options, timeout-ms = 120000
     stderr = built.stderr.decode; utf8
     if not consumer-process-succeeded; built.status.exit-code
         fail; 'cannot build consumer fixture ' + manifest + ': ' + stderr
@@ -97,6 +111,9 @@ function test-consumer-reports-argument-and-template-errors;
         assert; (message.contains; expected-first[index])
         assert; (message.contains; expected-second[index])
 
+    response = protocol-response; executable, args, fixtures + '/invalid-include-name'
+    assert-equal-string; (consumer-error-message; response), 'invalid template name: /abs; included by template child.html at byte 1; included by template entry.html at byte 0'
+
 function test-consumer-emits-distinct-renderers-and-one-registry;
     suite-root = consumer-test-suite-root;
     executable = build-consumer-test-fixture; suite-root + '/../../consumer/package.toml'
@@ -131,3 +148,49 @@ function test-consumer-emits-distinct-renderers-and-one-registry;
             renderers.append; name
     assert-equal-int; renderers.length, 3
     assert-equal-int; registries, 1
+
+function test-consumer-encodes-renderer-identities throws throwable;
+    suite-root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; suite-root + '/../../consumer/package.toml'
+    authority = filesystem-capability;
+    cache = suite-root + '/../../.trn'
+    created = filesystem-create-directories; authority, (instance path; cache)
+    if created.failed
+        fail; 'cannot create fixture cache: ' + created.message
+    directory = filesystem-create-temporary-directory; authority, (instance path; cache)
+    workspace = (directory.location;).text
+    segment = 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'
+    long-directory = segment + '/' + segment
+    for subdirectory in (list; 'dir', long-directory)
+        result = filesystem-create-directories; authority, (instance path; workspace + '/' + subdirectory)
+        if result.failed
+            fail; 'cannot create fixture subdirectory: ' + result.message
+
+    names list of string = list;
+        'A.txt', 'x41.txt', '1.txt', 'é.txt', 'dir/dash.txt', 'dir.dir.dash.txt',
+        'a-b.c', 'a.b-c', 'a.dash.b.c', long-directory + '/' + segment + '.txt'
+    expected list of string = list;
+        'render-templates-x41-txt', 'render-templates-x783431-txt',
+        'render-templates-x31-txt', 'render-templates-xc3a9-txt',
+        'render-templates-x646972-dir-x64617368-txt', 'render-templates-x646972-x646972-x64617368-txt',
+        'render-templates-a-dash-b-c', 'render-templates-a-b-dash-c', 'render-templates-a-x64617368-b-c',
+        'render-long-a4e0c1bb0111f4e0a87d29e5f159b21c03f2b56fba7b900110127261a08cf5236', 'templates'
+    args = list; '--namespace', 'generated/test', '--root', '.'
+    for name in names
+        saved = filesystem-write-atomic; authority, (instance path; workspace + '/' + name), b'literal'
+        if saved.failed
+            fail; 'cannot write fixture ' + name + ': ' + saved.message
+        args.append; '--template'
+        args.append; name
+
+    response = protocol-response; executable, args, workspace
+    diagnostics = response.field; 'diagnostics'
+    assert-equal-string; diagnostics.value.kind, 'list'
+    assert-equal-int; (diagnostics.value.length;), 0
+    sources = response.field; 'generated_sources'
+    assert-equal-string; sources.value.kind, 'list'
+    assert-equal-int; (sources.value.length;), expected.length
+    for index in (range; 0, expected.length)
+        unit = sources.value.item; index
+        identity = unit.value.field; 'identity'
+        assert-equal-string; identity.value.scalar, expected[index]
