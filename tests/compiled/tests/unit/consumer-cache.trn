@@ -1,13 +1,15 @@
 namespace template-compiled-tests
 
 from /core/collections import list
+from /core/documents import document-value
 from /core/filesystem import
     filesystem, filesystem-capability, filesystem-create-directories,
-    filesystem-create-temporary-directory, filesystem-read-bounded, filesystem-write-atomic
+    filesystem-create-temporary-directory, filesystem-list-directory, filesystem-metadata, filesystem-read-bounded,
+    filesystem-write-atomic
 from /core/filesystem/paths import path
-from /core/process/child import run-process
+from /core/process/child import process-options, run-process
 from /core/testing import
-    assert-equal-bytes, assert-equal-string, fail, test-infrastructure-failure
+    assert, assert-equal-bytes, assert-equal-int, assert-equal-string, fail, test-infrastructure-failure
 from /core/errors import throwable
 
 function test-isolated-static-template-consumer;
@@ -21,9 +23,11 @@ function test-isolated-static-template-consumer;
     expected = expected.concat; "\nqt\n\n"
     assert-equal-bytes; result.stdout, (expected.encode; utf8)
 
-private function render-consumer-regression bytes; manifest string
-    executable = build-consumer-test-fixture; manifest
-    result = run-process; executable, timeout-ms = 20000
+private function render-consumer-regression bytes; workspace string
+    executable = build-consumer-test-fixture; workspace + '/package.toml'
+    options = instance process-options;
+    options.directory = workspace
+    result = run-process; executable, options = options, timeout-ms = 20000
     if not consumer-process-succeeded; result.status.exit-code
         fail; 'consumer regression application failed: ' + (result.stderr.decode; utf8)
     return result.stdout
@@ -45,16 +49,110 @@ private function stage-consumer-fixture; authority filesystem, source-root strin
         if saved.failed
             throw instance test-infrastructure-failure; 'cannot stage ' + destination + ': ' + saved.message
 
-// Content equality alone would also pass if the consumer atomically rewrote its cache.
-// Retain Rust: filesystem-metadata exposes no inode/device identity to distinguish replacement.
-private function cache-state-identity string; state string
-    identity string|none = rust
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(state.as_str()).ok()
-            .map(|metadata| format!("{}:{}", metadata.dev(), metadata.ino()))
-    if identity != none
-        return identity
-    throw instance test-infrastructure-failure; 'cannot stat consumer cache: ' + state
+private function directory-entries list of string; authority filesystem, location string
+    listing = filesystem-list-directory; authority, (instance path; location), 32
+    if listing.failed
+        throw instance test-infrastructure-failure; 'cannot list ' + location + ': ' + listing.message
+    return listing.entries
+
+private function added-renderer string; files list of string, parent string
+    for file in files
+        if file != 'templates.trn' and file != parent and (file.contains.start; 'render-') and (file.contains.end; '.trn')
+            return file
+    throw instance test-infrastructure-failure; 'missing generated renderer'
+
+private function read-fixture-file bytes; authority filesystem, location string
+    result = filesystem-read-bounded; authority, (instance path; location), 1048576
+    if result.failed
+        throw instance test-infrastructure-failure; 'cannot read ' + location + ': ' + result.message
+    return result.data
+
+private function replace-template; authority filesystem, location string, contents bytes
+    saved = filesystem-write-atomic; authority, (instance path; location), contents
+    if saved.failed
+        throw instance test-infrastructure-failure; 'cannot edit ' + location + ': ' + saved.message
+
+private function pin-fixture-mtime; location string
+    result = run-process; 'touch', (list; '-t', '200001010000.00', location), timeout-ms = 2000
+    if not consumer-process-succeeded; result.status.exit-code
+        throw instance test-infrastructure-failure; 'cannot set fixture mtime: ' + (result.stderr.decode; utf8)
+
+private function renderer-unit document-value; response document-value, identity string
+    diagnostics = response.field; 'diagnostics'
+    assert-equal-int; (diagnostics.value.length;), 0
+    sources = response.field; 'generated_sources'
+    assert-equal-int; (sources.value.length;), 3
+    unit-index int = 0
+    while unit-index < (sources.value.length;)
+        unit = sources.value.item; unit-index
+        id = unit.value.field; 'identity'
+        if id.value.scalar == identity
+            return unit.value
+        unit-index = unit-index + 1
+    throw instance test-infrastructure-failure; 'missing generated unit ' + identity
+
+private function assert-bodyless-hit; unit document-value
+    reused = unit.field; 'reuse'
+    assert-equal-string; reused.value.encoded, 'true'
+    assert; (unit.field; 'source').failed
+    assert; (unit.field; 'cache_metadata').failed
+
+function test-consumer-reuses-renderers-by-reference throws throwable;
+    root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    authority = filesystem-capability;
+    cache = root + '/../../.trn'
+    prepare-fixture-directory; authority, cache
+    directory = filesystem-create-temporary-directory; authority, (instance path; cache)
+    workspace = (directory.location;).text
+    entry = workspace + '/literal.txt'
+    child = workspace + '/partial.txt'
+    replace-template; authority, entry, ("xx{{% include 'partial.txt' %}}".encode; utf8)
+    replace-template; authority, child, b'first'
+    pin-fixture-mtime; child
+    before = filesystem-metadata; authority, (instance path; child)
+    assert; not before.failed
+    args = list; '--namespace', 'generated/test', '--root', '.', '--template', 'literal.txt'
+    parent-id = 'render-templates-literal-txt'
+    child-id = 'render-templates-partial-txt'
+    request-start = '{"format":1,"declarations":[],"preparation":{"reusable_sources":{'
+    cold = protocol-response; executable, args, workspace, (request-start + '}}}')
+    parent-cold = renderer-unit; cold, parent-id
+    child-cold = renderer-unit; cold, child-id
+    parent-metadata = parent-cold.field; 'cache_metadata'
+    child-metadata = child-cold.field; 'cache_metadata'
+    assert-equal-string; parent-metadata.value.kind, 'map'
+    assert-equal-string; child-metadata.value.kind, 'map'
+    offers = request-start + '"' + parent-id + '":' + parent-metadata.value.encoded + ',"' + child-id + '":' + child-metadata.value.encoded + '}}}'
+
+    warm = protocol-response; executable, args, workspace, offers
+    assert-bodyless-hit; (renderer-unit; warm, parent-id)
+    assert-bodyless-hit; (renderer-unit; warm, child-id)
+    registry = renderer-unit; warm, 'templates'
+    assert-equal-string; (registry.field; 'source').value.kind, 'string'
+
+    replace-template; authority, child, b'other'
+    pin-fixture-mtime; child
+    after = filesystem-metadata; authority, (instance path; child)
+    assert; not after.failed
+    assert-equal-int; after.size, before.size
+    changed = protocol-response; executable, args, workspace, offers
+    assert-bodyless-hit; (renderer-unit; changed, parent-id)
+    child-changed = renderer-unit; changed, child-id
+    new-source = child-changed.field; 'source'
+    assert-equal-string; new-source.value.kind, 'string'
+    assert; (new-source.value.scalar.contains; 'other')
+    assert; (child-changed.field; 'reuse').failed
+
+    // A different root still reuses the entry, but its saved include must be resolved there.
+    prepare-fixture-directory; authority, workspace + '/missing-child'
+    stage-consumer-fixture; authority, workspace, workspace + '/missing-child', 'literal.txt'
+    missing = protocol-response; executable, args, (workspace + '/missing-child'), offers
+    diagnostics = missing.field; 'diagnostics'
+    diagnostic = diagnostics.value.item; 0
+    message = diagnostic.value.field; 'message'
+    assert; (message.value.scalar.contains; 'template not found: partial.txt')
+    assert; (message.value.scalar.contains; 'included by template literal.txt at byte 2')
 
 private function check-transitive-include-invalidation; source string, workspace string
     authority = filesystem-capability;
@@ -62,23 +160,46 @@ private function check-transitive-include-invalidation; source string, workspace
     prepare-fixture-directory; authority, workspace + '/templates'
     for relative in (list; 'package.toml', 'src/main.trn', 'templates/literal.txt', 'templates/partial.txt')
         stage-consumer-fixture; authority, source, workspace, relative
-    manifest = workspace + '/package.toml'
-    state = workspace + '/.trn/consumer-state/build/literal/source.json'
+    pin-fixture-mtime; workspace + '/templates/partial.txt'
+    state = workspace + '/.trn/consumer-state/build/literal/'
+    generated = workspace + '/.trn/generated/literal/'
+    registry = generated + 'templates.trn'
     literal = workspace + '/templates/literal.txt'
     partial = workspace + '/templates/partial.txt'
-    assert-equal-bytes; (render-consumer-regression; manifest), b'entry\n'
-    unchanged = cache-state-identity; state
-    assert-equal-bytes; (render-consumer-regression; manifest), b'entry\n'
-    assert-equal-string; (cache-state-identity; state), unchanged
-    include-entry = "{{% include 'partial.txt' %}}".encode; utf8
-    saved-entry = filesystem-write-atomic; authority, (instance path; literal), include-entry
-    if saved-entry.failed
-        throw instance test-infrastructure-failure; 'cannot edit entry template: ' + saved-entry.message
-    assert-equal-bytes; (render-consumer-regression; manifest), b'first\n'
-    saved-partial = filesystem-write-atomic; authority, (instance path; partial), b'second'
-    if saved-partial.failed
-        throw instance test-infrastructure-failure; 'cannot write changed include: ' + saved-partial.message
-    assert-equal-bytes; (render-consumer-regression; manifest), b'second\n'
+    assert-equal-bytes; (render-consumer-regression; workspace), b'entry\nentry\n'
+    initial-files = directory-entries; authority, generated
+    assert-equal-int; initial-files.length, 3
+    parent = added-renderer; initial-files, ''
+    initial-registry = read-fixture-file; authority, registry
+    entry = read-fixture-file; authority, literal
+
+    replace-template; authority, literal, ("{{% include 'partial.txt' %}}".encode; utf8)
+    assert-equal-bytes; (render-consumer-regression; workspace), b'first\nfirst\n'
+    files-with-include = directory-entries; authority, generated
+    assert-equal-int; files-with-include.length, 4
+    assert-equal-string; (added-renderer; files-with-include, parent), 'render-templates-partial-txt.trn'
+    registry-with-include = read-fixture-file; authority, registry
+    parent-with-include = read-fixture-file; authority, generated + parent
+
+    // Change only the included file, keeping its byte length and mtime.
+    replace-template; authority, partial, b'other'
+    pin-fixture-mtime; partial
+    assert-equal-bytes; (render-consumer-regression; workspace), b'other\nother\n'
+    assert-equal-bytes; (read-fixture-file; authority, generated + parent), parent-with-include
+    assert-equal-bytes; (read-fixture-file; authority, registry), registry-with-include
+
+    assert-equal-bytes; (render-consumer-regression; workspace), b'other\nother\n'
+    assert-equal-bytes; (read-fixture-file; authority, registry), registry-with-include
+
+    replace-template; authority, literal, entry
+    assert-equal-bytes; (render-consumer-regression; workspace), b'entry\nentry\n'
+    remaining = directory-entries; authority, generated
+    assert-equal-int; remaining.length, 3
+    assert-equal-string; (added-renderer; remaining, ''), parent
+    assert-equal-bytes; (read-fixture-file; authority, registry), initial-registry
+    // All renderer bodies belong to the compiler; the consumer needs no private state.
+    unused = directory-entries; authority, state
+    assert-equal-int; unused.length, 0
 
 function test-transitive-include-only-invalidation throws throwable;
     root = consumer-test-suite-root;

@@ -2,4 +2,6 @@ namespace consumer-regression
 from /generated/regression/literal import make-template-engine as create-literal
 function main;
     engine = create-literal;
-    print; (engine.fetch; 'literal.txt')
+    engine.add-path; 'templates'
+    print; (engine.fetch; 'literal.txt', 'compiled')
+    print; (engine.fetch; 'literal.txt', 'dynamic')

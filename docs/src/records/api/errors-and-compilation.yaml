@@ -80,10 +80,13 @@ documentation:
         `make-template-engine`, which registers ordinary Terrane render functions and only
         explicitly supplied runtime roots. Those functions contain literal output, direct
         field accesses, and native control flow, not an embedded token interpreter.
-        Rebuild the application after template edits: the consumer resolves entries and
-        recursive includes, regenerates source when its arguments or loaded template
-        contents change, and otherwise reuses its cached output. Existing compiled
-        binaries do not pick up template-file edits at runtime.
+        Each reachable template has a stable generated Terrane renderer; a separate unit
+        contains the factory. The consumer checks the SHA-256 digest of the current
+        template and the output namespace before parsing. On a hit it follows saved
+        include edges and returns the existing renderer by identity. Terrane validates
+        the generator identity and persisted output; missing or changed renderers are
+        regenerated. No second copy of the renderer is stored by the consumer.
+        Existing compiled binaries do not pick up template edits at runtime.
 
         Every engine defaults to compiled fetching. `set-mode('compiled'|'dynamic')` sets
         its default; `fetch` and `display` accept per-call `default`, `compiled`, or `dynamic`.
@@ -149,6 +152,8 @@ documentation:
         and its referenced support symbols. Prefer complete-unit generation for this reason.
         Complete-unit generation requires distinct program names; duplicate names raise
         `template-error` instead of silently replacing an earlier registration.
+        For separate source files, `generate-template-renderer` emits a renderer with its
+        namespace and imports; `generate-template-registry` emits the matching factory.
         Both validate parsed inputs. `template-identifier-valid(value)` shares the
         identifier grammar, and `template-include-name(token)` validates an include token
         and returns its literal filename. Parser, evaluator, and generator implementation

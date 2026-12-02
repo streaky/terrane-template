@@ -13,10 +13,10 @@ function consumer-process-succeeded bool; code int|none
         return code == 0
     return false
 
-private function protocol-response document-value; executable string, args list of string, directory string
+function protocol-response document-value; executable string, args list of string, directory string, request-json string = '{"format":1,"declarations":[]}'
     options = instance process-options;
     options.directory = directory
-    request = '{"format":1,"declarations":[]}'.encode; utf8
+    request = request-json.encode; utf8
     captured = run-process; executable, args, options, request, timeout-ms = 20000
     if not consumer-process-succeeded; captured.status.exit-code
         fail; 'consumer failed: ' + (captured.stderr.decode; utf8)
@@ -96,3 +96,38 @@ function test-consumer-reports-argument-and-template-errors;
         message = consumer-error-message; response
         assert; (message.contains; expected-first[index])
         assert; (message.contains; expected-second[index])
+
+function test-consumer-emits-distinct-renderers-and-one-registry;
+    suite-root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; suite-root + '/../../consumer/package.toml'
+    args = list; '--namespace', 'generated/test', '--root', 'templates', '--template', 'nested.html', '--template', 'plain.txt', '--template', 'nested.html'
+    response = protocol-response; executable, args, suite-root
+    diagnostics = response.field; 'diagnostics'
+    assert-equal-string; diagnostics.value.kind, 'list'
+    assert-equal-int; (diagnostics.value.length;), 0
+    sources = response.field; 'generated_sources'
+    assert-equal-string; sources.value.kind, 'list'
+    // Two entry templates and one transitive include, plus the registry.
+    assert-equal-int; (sources.value.length;), 4
+    renderers list of string = list;
+    registries int = 0
+    for index in (range; 0, (sources.value.length;))
+        unit = sources.value.item; index
+        identity = unit.value.field; 'identity'
+        source = unit.value.field; 'source'
+        metadata = unit.value.field; 'cache_metadata'
+        assert; metadata.failed
+        assert; (unit.value.field; 'reuse').failed
+        assert-equal-string; identity.value.kind, 'string'
+        assert-equal-string; source.value.kind, 'string'
+        assert; source.value.scalar != ''
+        name = identity.value.scalar
+        if name == 'templates'
+            registries = registries + 1
+        else
+            assert; (name.contains.start; 'render-templates-')
+            for previous in renderers
+                assert; previous != name
+            renderers.append; name
+    assert-equal-int; renderers.length, 3
+    assert-equal-int; registries, 1

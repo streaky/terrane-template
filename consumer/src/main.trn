@@ -1,14 +1,18 @@
 namespace streaky-template-consumer
 
 from /core/build/consumer import
-    read-request, emit-source, emit-error, error-origin, consumer-error
-from /core/build/consumer/cache import source-cache
-from /core/collections import list
-from /core/documents import document-value, make-document-none
+    read-request, emit-error, error-origin, consumer-error
+from /core/collections import list, map, range
+from /core/codecs import encode-hex
+from /core/documents import
+    document-map-entries, document-value, make-document-integer, make-document-list,
+    make-document-map, make-document-none, make-document-string
+from /core/output import print
 from /core/errors import throwable
 from /core/process import arguments
+from /core/random import digest-bytes, sha256
 from /streaky/template import
-    parse-template, generate-template-unit, template-loader, parsed-template,
+    parse-template, generate-template-renderer, generate-template-registry, template-loader,
     check-template-name, template-identifier-valid, template-include-name
 
 private function fail; message string
@@ -22,13 +26,57 @@ private function valid-namespace bool; value string
             return false
     return true
 
-private function contains-name bool; names list of string, name string
-    for previous in names
-        if previous == name
-            return true
-    return false
+private class literal-include
+    name string
+    offset string
 
-private function generate string; request document-value
+    function construct; name string, offset string
+        this.name = move name
+        this.offset = move offset
+
+private class renderer-output
+    source string|none = none
+    metadata string = ''
+
+private function cached-includes (list of literal-include)|none; metadata document-value, digest string, namespace-name string
+    if metadata.kind != 'map'
+        return none
+    source-hash = metadata.field; 'sha256'
+    saved-namespace = metadata.field; 'namespace'
+    includes = metadata.field; 'includes'
+    if source-hash.value.kind != 'string' or source-hash.value.scalar != digest or saved-namespace.value.kind != 'string' or saved-namespace.value.scalar != namespace-name or includes.value.kind != 'list'
+        return none
+    result list of literal-include = list;
+    for index in (range; 0, (includes.value.length;))
+        entry = includes.value.item; index
+        child = entry.value.field; 'name'
+        offset = entry.value.field; 'offset'
+        if child.value.kind != 'string' or offset.value.kind != 'integer' or (offset.value.scalar.contains.start; '-')
+            return none
+        try
+            check-template-name; child.value.scalar
+        catch throwable
+            return none
+        result.append; (instance literal-include; child.value.scalar, offset.value.scalar)
+    return result
+
+private function renderer-metadata string; digest string, namespace-name string, includes list of literal-include
+    children list of document-value = list;
+    for included in includes
+        entry = instance document-map-entries;
+        entry.append; 'name', (make-document-string; included.name)
+        entry.append; 'offset', (make-document-integer; included.offset).value
+        children.append; (make-document-map; entry).value
+    metadata = instance document-map-entries;
+    metadata.append; 'sha256', (make-document-string; digest)
+    metadata.append; 'namespace', (make-document-string; namespace-name)
+    metadata.append; 'includes', (make-document-list; children).value
+    return (make-document-map; metadata).value.encoded
+
+private function generate; request document-value
+    preparation = request.field; 'preparation'
+    reusable = preparation.value.field; 'reusable_sources'
+    supports-reuse = reusable.value.kind == 'map'
     args = arguments;
     roots list of string = list;
     runtime-roots list of string = list;
@@ -75,23 +123,53 @@ private function generate string; request document-value
         loader.add-path; root
     names list of string = list;
     parents list of string = list;
-    offsets list of int = list;
-    programs list of parsed-template = list;
-    inputs list of string = list;
+    offsets list of string = list;
+    seen map of string, bool = map;
+    ids list of string = list;
+    outputs list of renderer-output = list;
     for entry in entries
-        if not (contains-name; names, entry)
+        if (seen.get.checked; entry) == none
+            seen.set; entry, true
             names.append; entry
             parents.append; ''
-            offsets.append; -1
+            offsets.append; ''
     program-index int = 0
     while program-index < names.length
         name = names[program-index]
-        program parsed-template
+        id = renderer-id; name
         try
             source = loader.load; name
-            inputs.append; name
-            inputs.append; source
-            program = parse-template; source, name
+            digest string = ''
+            saved (list of literal-include)|none = none
+            if supports-reuse
+                checksum = digest-bytes; (sha256;), (source.encode; utf8)
+                digest = encode-hex; checksum.value.value
+                offer = reusable.value.field; id
+                saved = cached-includes; offer.value, digest, output-namespace
+            output = instance renderer-output;
+            includes list of literal-include = list;
+            if saved != none
+                includes = move saved
+            else
+                program = parse-template; source, name
+                for token in program.tokens
+                    if token.kind == 'include'
+                        child = template-include-name; token
+                        try
+                            check-template-name; child
+                        catch throwable as error
+                            fail; error.message + '; included by template ' + name + ' at byte ' + token.offset
+                        includes.append; (instance literal-include; child, ('' + token.offset))
+                output.source = generate-template-renderer; output-namespace, program, id
+                if supports-reuse
+                    output.metadata = renderer-metadata; digest, output-namespace, includes
+            for included in includes
+                if (seen.get.checked; included.name) == none
+                    seen.set; included.name, true
+                    names.append; included.name
+                    parents.append; name
+                    offsets.append; included.offset
+            outputs.append; move output
         catch throwable as error
             diagnostic = error.message
             if not (diagnostic.contains.start; 'template ' + name + ' at byte ')
@@ -99,31 +177,29 @@ private function generate string; request document-value
             if parents[program-index] != ''
                 diagnostic = diagnostic + '; included by template ' + parents[program-index] + ' at byte ' + offsets[program-index]
             fail; diagnostic
-        programs.append; program
-        for token in program.tokens
-            if token.kind == 'include'
-                included-name = template-include-name; token
-                try
-                    check-template-name; included-name
-                catch throwable as error
-                    fail; error.message + '; included by template ' + name + ' at byte ' + token.offset
-                if not (contains-name; names, included-name)
-                    names.append; included-name
-                    parents.append; name
-                    offsets.append; token.offset
+        ids.append; id
         program-index = program-index + 1
-    cache = instance source-cache; request, inputs
-    cached = cache.load;
-    if cached != none
-        return cached
-    source = generate-template-unit; output-namespace, programs, runtime-roots
-    cache.store; source
-    return source
+    registry = generate-template-registry; output-namespace, names, ids, runtime-roots
+    # Finish validation before emitting any part of the protocol response.
+    print; '{"format":1,"diagnostics":[],"generated_sources":['
+    for index in (range; 0, ids.length)
+        rendered = outputs[index].source
+        if rendered != none
+            encoded = make-document-string; rendered
+            metadata = outputs[index].metadata
+            if metadata == ''
+                print; '{"identity":"' + ids[index] + '","source":' + encoded.encoded + '},'
+            else
+                print; '{"identity":"' + ids[index] + '","source":' + encoded.encoded + ',"cache_metadata":' + metadata + '},'
+        else
+            print; '{"identity":"' + ids[index] + '","reuse":true},'
+    encoded-registry = make-document-string; registry
+    print; '{"identity":"templates","source":' + encoded-registry.encoded + '}]}'
 
 
 function main;
     try
         request = read-request;
-        emit-source; 'templates', (generate; request)
+        generate; request
     catch throwable as error
         emit-error; (error-origin;), error.message
