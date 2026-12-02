@@ -51,7 +51,7 @@ engine.assign; 'title', (text-value; 'A page')
 html = engine.fetch; 'page.html'
 ```
 
-The generated functions contain literal output, direct root/field lookups, and native Terrane `if`/`while` control flow—not a stored token stream or a runtime expression parser. The factory registers those functions and only explicitly supplied runtime roots in an independent engine. Normal application builds keep the consumer executable current. The consumer resolves entries and recursive includes, reuses generated source when its arguments and loaded template contents are unchanged, and regenerates when those inputs change. It does not invalidate generation for unrelated caller metadata.
+Each reachable template generates its own Terrane renderer, with literal output, direct field lookups, and native `if`/`while` control flow. A separate factory registers the renderers and explicitly supplied runtime roots. Editing a partial changes its renderer, not its parent's. Adding or removing an include updates the inventory. Compiled rendering needs neither the original files nor a cache lookup at runtime.
 
 ## Compiled and dynamic modes
 
@@ -122,9 +122,16 @@ To time the edit-build loop, build from the benchmark directory with
 `terrane build --release .`, then change rendered text in a template in a
 disposable copy and rebuild without clearing `.trn/`. Compare the individual
 `preparing declaration consumer` timing with the broader consumer preparation,
-semantic analysis, lowering, and native build timings. An unchanged rebuild is
-a separate case: the generated-source cache can reuse the output, but the
-consumer still reads and parses the templates to discover the include closure.
+semantic analysis, lowering, and native build timings. Measure an unchanged rebuild
+separately: the consumer hashes each reachable template's contents before parsing.
+When the input and output namespace still match, it follows the saved includes and
+returns a renderer reference, not its source. A partial-only edit therefore regenerates
+the partial, not its parents. Terrane keeps one `manifest.json` beside the renderers
+in `.trn/generated/<consumer>/`; `person.html` produces `render-templates-person-html.trn`.
+
+Upgrading from the whole-unit cache? With no build running, you can remove
+`.trn/consumer-state/build/<consumer>/source.json` in the consuming application.
+The template tool no longer reads it. Leave other consumers' state alone.
 
 Name, identifier, and dotted-path validation scan borrowed UTF-8 byte views
 without allocating encoded buffers or splitting paths. Parsing still retains a

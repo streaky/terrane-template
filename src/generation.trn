@@ -4,6 +4,7 @@ from /core/collections import list, map, range
 
 public function generate-template-function string; program parsed-template, function-name string
     validate-program; program
+    check-renderer-name; function-name
     return generate-template-function-valid; program, function-name
 
 private function generate-template-function-valid string; program parsed-template, function-name string
@@ -32,42 +33,84 @@ private class generation-imports
             if expression.contains; '.'
                 this.field = true
 
-public function generate-template-unit string; output-namespace string, programs list of parsed-template, runtime-roots list of string
+    mutable function observe-program; program ref parsed-template
+        tokens = ref program.tokens
+        for token-index in (range; 0, tokens.length)
+            token = ref tokens[token-index]
+            switch token.kind
+                case 'output'
+                    this.output = true
+                    parts = expression-parts; token.text
+                    this.observe-atom; parts[0]
+                case 'if'
+                    this.observe-atom; (condition-expression; token.text)
+                case 'for'
+                    this.error = true
+                    this.observe-atom; token.text
+                    if range-uses-context; program, (token-index + 1), (loop-boundary; token)
+                        this.loop-context = true
+                case 'widget'
+                    words = template-words; token.text
+                    if words.length == 2
+                        this.observe-atom; words[1]
+                    else
+                        this.empty = true
+
+private function namespace-source string; output-namespace string
     if output-namespace == ''
         throw template-error; 'output namespace must not be empty'
     for segment in (output-namespace.split; '/')
         if not (valid-identifier; segment)
             throw template-error; 'invalid output namespace'
-    imports = instance generation-imports;
-    names map of string, bool = map;
-    for program in programs
-        validate-program; program
-        check-template-name; program.name
-        seen = names.get.checked; program.name
-        if seen != none
-            throw template-error; 'duplicate template name: ' + program.name
-        names.set; program.name, true
-        for token-index in (range; 0, program.tokens.length)
-            token = program.tokens[token-index]
-            switch token.kind
-                case 'output'
-                    imports.output = true
-                    parts = expression-parts; token.text
-                    imports.observe-atom; parts[0]
-                case 'if'
-                    imports.observe-atom; (condition-expression; token.text)
-                case 'for'
-                    imports.error = true
-                    imports.observe-atom; token.text
-                    if range-uses-context; program, (token-index + 1), (loop-boundary; token)
-                        imports.loop-context = true
-                case 'widget'
-                    words = template-words; token.text
-                    if words.length == 2
-                        imports.observe-atom; words[1]
-                    else
-                        imports.empty = true
-    source = 'namespace ' + output-namespace + "\nfrom /core/errors import throwable\nfrom /streaky/template import template-engine, template-value, check-template-depth"
+    return 'namespace ' + output-namespace + "\n"
+
+private function check-renderer-name; function-name string
+    # A generated registration must interpolate a single identifier, never an expression.
+    if function-name.bytes.length == 0
+        throw template-error; 'invalid renderer function name'
+    first bool = true
+    needs-letter bool = false
+    previous-joiner bool = false
+    for byte in function-name.bytes
+        if first and (byte == 45 or (byte >= 48 and byte <= 57))
+            throw template-error; 'invalid renderer function name'
+        first = false
+        if not identifier-byte; byte
+            throw template-error; 'invalid renderer function name'
+        if byte == 45
+            if needs-letter and not previous-joiner
+                throw template-error; 'invalid renderer function name'
+            needs-letter = true
+            previous-joiner = true
+        else
+            if (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90)
+                needs-letter = false
+            previous-joiner = false
+    if needs-letter
+        throw template-error; 'invalid renderer function name'
+    switch function-name
+        # Declaration reservations and tokens that cannot be bare callback references.
+        case 'function', 'instance', 'self', 'this', 'true', 'false', 'none', 'await', 'move', 'not', 'ref', 'rust', 'select', 'unsafe'
+            throw template-error; 'invalid renderer function name'
+        case 'from', 'to', 'bool', 'int', 'float', 'string', 'bytes'
+            throw template-error; 'invalid renderer function name'
+        case 'int8', 'int16', 'int32', 'int64', 'int128', 'uint8', 'uint16', 'uint32', 'uint64', 'uint128', 'float32', 'float64'
+            throw template-error; 'invalid renderer function name'
+        # The factory and its local engine, plus all possible generated renderer imports.
+        case 'make-template-engine', 'engine', 'throwable', 'template-engine', 'template-value', 'check-template-depth'
+            throw template-error; 'renderer function name conflicts with generated code: ' + function-name
+        case 'template-error', 'empty-value', 'bool-value', 'template-loop-context', 'text-value', 'format-template-value', 'template-lookup', 'template-field'
+            throw template-error; 'renderer function name conflicts with generated code: ' + function-name
+
+private function check-unique-template-name; names mutable ref (map of string, bool), name string
+    check-template-name; name
+    seen = names.get.checked; name
+    if seen != none
+        throw template-error; 'duplicate template name: ' + name
+    names.set; name, true
+
+private function renderer-import-source string; imports ref generation-imports
+    source = "from /core/errors import throwable\nfrom /streaky/template import template-engine, template-value, check-template-depth"
     if imports.error
         source = source + ', template-error'
     if imports.empty
@@ -84,16 +127,56 @@ public function generate-template-unit string; output-namespace string, programs
         source = source + ', template-lookup'
     if imports.field
         source = source + ', template-field'
-    source = source + "\n\n"
-    for program-index in (range; 0, programs.length)
-        source = source + (generate-template-function-valid; programs[program-index], ('render-template' + program-index)) + "\n\n"
-    source = source + "public function make-template-engine template-engine;\n    engine = instance template-engine;\n"
+    return source + "\n\n"
+
+private function engine-factory-start string; runtime-roots ref (list of string)
+    source = "public function make-template-engine template-engine;\n    engine = instance template-engine;\n"
     loader = instance template-loader;
     for root in runtime-roots
         loader.add-path; root
         source = source + '    engine.add-path; ' + (quoted-source; root) + "\n"
+    return source
+
+private function registration-source string; name string, function-name string
+    return '    engine.register-template; ' + (quoted-source; name) + ', ' + function-name + "\n"
+
+public function generate-template-unit string; output-namespace string, programs list of parsed-template, runtime-roots list of string
+    source = namespace-source; output-namespace
+    imports = instance generation-imports;
+    names map of string, bool = map;
+    for program in programs
+        validate-program; program
+        check-unique-template-name; names, program.name
+        imports.observe-program; program
+    source = source + (renderer-import-source; imports)
     for program-index in (range; 0, programs.length)
-        source = source + '    engine.register-template; ' + (quoted-source; programs[program-index].name) + ', render-template' + program-index + "\n"
+        source = source + (generate-template-function-valid; programs[program-index], ('render-template' + program-index)) + "\n\n"
+    source = source + (engine-factory-start; runtime-roots)
+    for program-index in (range; 0, programs.length)
+        source = source + (registration-source; programs[program-index].name, ('render-template' + program-index))
+    return source + "    return engine\n"
+
+public function generate-template-renderer string; output-namespace string, program parsed-template, function-name string
+    source = namespace-source; output-namespace
+    validate-program; program
+    check-template-name; program.name
+    check-renderer-name; function-name
+    imports = instance generation-imports;
+    imports.observe-program; program
+    return source + (renderer-import-source; imports) + (generate-template-function-valid; program, function-name)
+
+public function generate-template-registry string; output-namespace string, names list of string, function-names list of string, runtime-roots list of string
+    source = namespace-source; output-namespace
+    if names.length != function-names.length
+        throw template-error; 'template names and renderer function names must have equal lengths'
+    source = source + "from /streaky/template import template-engine\n\n" + (engine-factory-start; runtime-roots)
+    seen map of string, bool = map;
+    for index in (range; 0, names.length)
+        name = ref names[index]
+        function-name = ref function-names[index]
+        check-unique-template-name; seen, name
+        check-renderer-name; function-name
+        source = source + (registration-source; name, function-name)
     return source + "    return engine\n"
 
 private function atom-uses-context bool; expression string

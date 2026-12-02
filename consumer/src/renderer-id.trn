@@ -1,0 +1,35 @@
+namespace streaky-template-consumer
+
+from /core/codecs import encode-hex
+from /core/random import digest-bytes, sha256
+
+private function name-word string; word string
+    # Reserve separator words and the escape prefix so encoding is unambiguous.
+    plain = word != '' and word != 'dir' and word != 'dash' and not (word.contains.start; 'x')
+    first bool = true
+    for byte in word.bytes
+        if not ((byte >= 97 and byte <= 122) or (not first and byte >= 48 and byte <= 57))
+            plain = false
+            break
+        first = false
+    if plain
+        return word
+    return 'x' + (encode-hex; (word.encode; utf8))
+
+function renderer-id string; name string
+    id = 'render-templates'
+    for component in (name.split; '/')
+        if id != 'render-templates'
+            id = id + '-dir'
+        for part in (component.split; '.')
+            first bool = true
+            for word in (part.split; '-')
+                if not first
+                    id = id + '-dash'
+                id = id + '-' + (name-word; word)
+                first = false
+    # Leave room for the .trn suffix in a single filesystem component.
+    if id.bytes.length > 251
+        digest = digest-bytes; (sha256;), (name.encode; utf8)
+        return 'render-long-a' + (encode-hex; digest.value.value)
+    return id

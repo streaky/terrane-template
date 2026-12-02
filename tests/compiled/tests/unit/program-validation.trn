@@ -1,7 +1,7 @@
 namespace template-compiled-tests
 
 from /streaky/template import
-    bool-value, generate-template-function, generate-template-unit, list-value, object-value,
+    bool-value, generate-template-function, generate-template-registry, generate-template-renderer, generate-template-unit, list-value, object-value,
     parse-template, parsed-template, template-engine, template-error, template-token, template-value
 from /core/collections import list, map
 from /core/testing import assert-equal-bool, assert-equal-string
@@ -128,3 +128,58 @@ function test-unit-generation-rejects-duplicate-program-names;
             rejected = true
             assert-equal-string; error.message, 'duplicate template name: a.html'
         assert-equal-bool; rejected, true
+
+private function assert-invalid-renderer-name; function-name string, expected string
+    program = parse-template; 'literal', 'valid.html'
+    roots list of string = list;
+    for generator in (list; 'function', 'renderer', 'registry')
+        message = ''
+        try
+            switch generator
+                case 'function'
+                    generate-template-function; program, function-name
+                case 'renderer'
+                    generate-template-renderer; 'generated/test/validation', program, function-name
+                case 'registry'
+                    generate-template-registry; 'generated/test/validation', (list; 'valid.html'), (list; function-name), roots
+        catch template-error as error
+            message = error.message
+        assert-equal-string; message, expected
+
+function test-generators-reject-invalid-renderer-identifiers;
+    for name in (list; '', '1name', '-name', 'name-', 'count-1', 'foo+bar', "'quoted'", 'two words')
+        assert-invalid-renderer-name; name, 'invalid renderer function name'
+
+function test-generators-reject-reserved-renderer-names;
+    for name in (list; 'function', 'instance', 'self', 'this', 'true', 'false', 'none', 'await', 'move', 'not', 'ref', 'rust', 'select', 'unsafe')
+        assert-invalid-renderer-name; name, 'invalid renderer function name'
+    for name in (list; 'from', 'to', 'bool', 'int', 'float', 'string', 'bytes', 'int8', 'int16', 'int32', 'int64', 'int128', 'uint8', 'uint16', 'uint32', 'uint64', 'uint128', 'float32', 'float64')
+        assert-invalid-renderer-name; name, 'invalid renderer function name'
+
+function test-generators-reject-generated-symbol-collisions;
+    for name in (list; 'make-template-engine', 'engine', 'throwable', 'template-engine', 'template-value', 'check-template-depth', 'template-error', 'empty-value', 'bool-value', 'template-loop-context', 'text-value', 'format-template-value', 'template-lookup', 'template-field')
+        assert-invalid-renderer-name; name, ('renderer function name conflicts with generated code: ' + name)
+
+private function assert-invalid-registry; names list of string, function-names list of string, expected string
+    roots list of string = list;
+    message = ''
+    try
+        generate-template-registry; 'generated/test/validation', names, function-names, roots
+    catch template-error as error
+        message = error.message
+    assert-equal-string; message, expected
+
+function test-registry-rejects-mismatched-name-counts;
+    empty list of string = list;
+    mismatch = 'template names and renderer function names must have equal lengths'
+    assert-invalid-registry; (list; 'a.html'), empty, mismatch
+    assert-invalid-registry; empty, (list; 'render-a'), mismatch
+
+function test-registry-rejects-duplicate-template-names;
+    assert-invalid-registry; (list; 'a.html', 'b.html', 'a.html'), (list; 'render-a', 'render-b', 'render-c'), 'duplicate template name: a.html'
+
+function test-registry-allows-distinct-template-names-to-share-a-renderer;
+    roots list of string = list;
+    source = generate-template-registry; 'generated/test/validation', (list; 'a.html', 'b.html'), (list; 'render-shared', 'render-shared'), roots
+    assert-equal-bool; (source.contains; "engine.register-template; \"a.html\", render-shared\n"), true
+    assert-equal-bool; (source.contains; "engine.register-template; \"b.html\", render-shared\n"), true
