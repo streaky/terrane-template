@@ -157,7 +157,7 @@ function test-generators-reject-reserved-renderer-names;
         assert-invalid-renderer-name; name, 'invalid renderer function name'
 
 function test-generators-reject-generated-symbol-collisions;
-    for name in (list; 'make-template-engine', 'engine', 'throwable', 'template-engine', 'template-value', 'check-template-depth', 'template-error', 'empty-value', 'bool-value', 'template-loop-context', 'text-value', 'format-template-value', 'template-lookup', 'template-field')
+    for name in (list; 'make-template-engine', 'engine', 'throwable', 'utf8', 'template-engine', 'template-value', 'check-template-depth', 'template-error', 'empty-value', 'bool-value', 'template-loop-context', 'text-value', 'format-template-value', 'template-lookup', 'template-field')
         assert-invalid-renderer-name; name, ('renderer function name conflicts with generated code: ' + name)
 
 private function assert-invalid-registry; names list of string, function-names list of string, expected string

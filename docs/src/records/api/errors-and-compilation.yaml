@@ -158,10 +158,11 @@ documentation:
 
         `generate-template-function(program, function-name)` validates the program but
         emits only the function declaration and body. If assembling the file yourself,
-        import `throwable` from `/core/errors` and the support symbols the body uses.
+        import `throwable` from `/core/errors`, `utf8` from `/core/encodings` for
+        buffered renderers, and the template support symbols the body uses.
         All caller-supplied renderer names must be single Terrane function identifiers,
         not qualified names, expressions, or names reserved by the generated code (such
-        as `make-template-engine` and `template-engine`). `template-identifier-valid(value)`
+        as `make-template-engine`, `utf8` and `template-engine`). `template-identifier-valid(value)`
         checks template identifier syntax; `template-include-name(token)` validates an include token
         and returns its literal filename. Parser, evaluator, and generator implementation
         helpers are private to the package namespace.

@@ -54,11 +54,7 @@ copy-on-write storage: read-only fetches share backing storage, but adding itera
 item-dependent loops therefore still have context-size-dependent costs. Generated empty
 and literal-only bodies skip creating a loop context.
 
-Generated renderers group adjacent text, substitutions, includes, and widgets
-into bounded concatenation expressions. Each group copies the existing output
-once, evaluates fragments in template order, and stops at a control-flow boundary.
-This reduces rendering work; it does not make the output buffer persistent or
-change dynamic rendering.
+Compiled renderers evaluate adjacent text, substitutions, includes and widgets in template order, in bounded groups ending at control-flow boundaries. A short straight-line template returns its string expression directly. Otherwise the renderer appends each group to a moved UTF-8 byte buffer and decodes it once on return. This avoids copying the accumulated prefix on every loop iteration. Dynamic rendering is unchanged.
 
 ## Verify
 

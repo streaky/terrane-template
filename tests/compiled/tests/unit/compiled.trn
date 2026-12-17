@@ -87,6 +87,17 @@ function test-nested-branches-loops-includes-and-scope-parity;
     assert-equal-string; (engine.fetch; 'nested.html'), "hidden\n"
     assert-equal-string; (engine.fetch; 'nested.html', 'dynamic'), "hidden\n"
 
+function test-loop-output-preserves-unicode-and-nul-across-includes;
+    engine = fixture-engine;
+    engine.assign; 'show', (bool-value; true)
+    names list of template-value = list;
+    for name in (list; "é\0<&>", '東京')
+        names.append; (object-value; (map; name=(text-value; name)))
+    engine.assign; 'people', (list-value; move names)
+    expected = "true:false:F:1=é\0&lt;&amp;&gt;[é\0<&>];false:true:N:2=東京[東京];\n"
+    assert-equal-string; (engine.fetch; 'nested.html'), expected
+    assert-equal-string; (engine.fetch; 'nested.html', 'dynamic'), expected
+
 function test-widget-callback-and-error-parity;
     engine = fixture-engine;
     engine.assign; 'title', (text-value; '<x>')
