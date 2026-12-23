@@ -1,0 +1,138 @@
+namespace streaky-template-consumer
+
+from /core/collections import list, range
+from /core/encodings import utf8
+from /core/filesystem import filesystem-capability, filesystem-list-directory, filesystem-symlink-metadata
+from /core/filesystem/paths import path
+from /core/build/consumer import consumer-error
+from /core/documents import make-document-none
+from /streaky/template import check-template-name
+
+private function discovery-fail; message string
+    throw (instance consumer-error; (make-document-none;), message)
+
+# A star matches bytes within one path component; ** is a complete component.
+private function match-component bool; pattern string, name string
+    p = pattern.encode; utf8
+    n = name.encode; utf8
+    pi int = 0
+    ni int = 0
+    star int = -1
+    retry int = 0
+    while ni < n.length
+        if pi < p.length and p[pi] == 42
+            star = pi
+            pi = pi + 1
+            retry = ni
+        else if pi < p.length and p[pi] == n[ni]
+            pi = pi + 1
+            ni = ni + 1
+        else if star >= 0
+            retry = retry + 1
+            ni = retry
+            pi = star + 1
+        else
+            return false
+    while pi < p.length and p[pi] == 42
+        pi = pi + 1
+    return pi == p.length
+
+private function matches-pattern bool; pattern string, name string, prefix bool = false
+    patterns = pattern.split; '/'
+    names = name.split; '/'
+    pi int = 0
+    ni int = 0
+    recursive int = -1
+    retry int = 0
+    # Start with zero components for **. On a mismatch only the most recent
+    # ** needs to absorb another component; never enumerate all partitions.
+    while ni < names.length
+        if pi < patterns.length and patterns[pi] == '**'
+            recursive = pi
+            retry = ni
+            pi = pi + 1
+        else if pi < patterns.length and (match-component; patterns[pi], names[ni])
+            pi = pi + 1
+            ni = ni + 1
+        else if recursive >= 0
+            retry = retry + 1
+            ni = retry
+            pi = recursive + 1
+        else
+            return false
+    if prefix
+        return pi < patterns.length or recursive >= 0
+    while pi < patterns.length and patterns[pi] == '**'
+        pi = pi + 1
+    return pi == patterns.length
+
+function check-pattern; pattern string
+    check-template-name; pattern
+    for part in (pattern.split; '/')
+        if (part.contains; '**') and part != '**'
+            discovery-fail; 'invalid glob pattern: ' + pattern + ' (use ** as a complete path component)'
+        if (part.contains; '?') or (part.contains; '[') or (part.contains; ']') or (part.contains; '{') or (part.contains; '}')
+            discovery-fail; 'invalid glob pattern: ' + pattern + ' (only * and ** are supported)'
+
+private function excluded bool; exclusions ref list of string, name string, directory bool
+    for pattern in exclusions
+        # Matching the directory's own name is not enough to exclude its children.
+        if directory and pattern != '**' and not (pattern.contains.end; '/**')
+            continue
+        if matches-pattern; pattern, name
+            return true
+    return false
+
+function discover-templates list of string; roots list of string, patterns list of string, exclusions list of string
+    found list of string = list;
+    matched list of bool = list;
+    for _pattern in patterns
+        matched.append; false
+    authority = filesystem-capability;
+    for root in roots
+        directories list of string = list; ''
+        index int = 0
+        while index < directories.length
+            relative = directories[index]
+            location = root
+            if relative != ''
+                location = root + '/' + relative
+            listing = filesystem-list-directory; authority, (instance path; location), 100000
+            if listing.failed
+                discovery-fail; "cannot list template directory '{location}': {listing.message}"
+            children = listing.entries
+            children.sort;
+            for child in children
+                name = child
+                if relative != ''
+                    name = relative + '/' + child
+                target = root + '/' + name
+                metadata = filesystem-symlink-metadata; authority, (instance path; target)
+                if metadata.failed
+                    discovery-fail; "cannot inspect template path '{target}': {metadata.message}"
+                if metadata.kind == 'directory'
+                    for pattern in patterns
+                        if matches-pattern; pattern, name, true
+                            if not (excluded; exclusions, name, true)
+                                directories.append; name
+                            break
+                else if metadata.kind == 'regular-file'
+                    selected bool = false
+                    # A single file can satisfy several globs, even in a later root.
+                    for slot in (range; 0, patterns.length)
+                        if selected and matched[slot]
+                            continue
+                        if matches-pattern; patterns[slot], name
+                            if not selected and (excluded; exclusions, name, false)
+                                break
+                            matched.set; slot, true
+                            selected = true
+                    if selected
+                        check-template-name; name
+                        found.append; name
+            index = index + 1
+    for slot in (range; 0, patterns.length)
+        if not matched[slot]
+            discovery-fail; '--glob matched no files after exclusions: ' + patterns[slot]
+    found.sort;
+    return found

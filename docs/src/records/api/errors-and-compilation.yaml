@@ -60,20 +60,36 @@ documentation:
       markdown: null
     - type: markdown
       markdown: |-
-        Ahead-of-time rendering uses Terrane's existing explicit consumer hook. A consuming
-        package selects the native template consumer with `[consumers.template]`, string
-        `args`, and a nonempty canonical `declarations` list. The application's `main`
-        is a convenient selection anchor; it does not need template annotations. Pass
-        `--namespace`, repeat `--root` for build search roots, and repeat `--template` for entry
-        files. Build roots resolve relative to the consuming package and later roots win.
-        Build roots are not embedded in the generated factory. Repeat `--runtime-root` to
-        configure separate runtime search directories; relative runtime roots resolve from
-        the process working directory. With none supplied, the factory configures no runtime
-        roots. A deployed application may instead call `add-path` with its own directories.
-        Only configured entries and recursively discovered literal includes enter the
-        inventory; unrelated files are not scanned or embedded. Invalid syntax, invalid
-        names, and unavailable includes diagnose at build time. Cycles are discovered once
-        and rendering applies the same 64-level control/include depth guard in both modes.
+        Ahead-of-time rendering uses Terrane's consumer hook. Configure `[consumers.template]`
+        with the tool and `args`; declarations are unnecessary, although existing explicit
+        declaration lists remain supported. Pass `--namespace`, repeat `--root` for build
+        search roots, and select entries with repeatable `--template` and `--glob`.
+        Patterns match logical names relative to each root: `*.html` is shallow and
+        `**/*.html` includes nested files. `*` matches within one component and `**` is
+        a whole component. Both `--glob` and `--exclude` reject `?`, brackets and
+        braces. Use separate patterns for different extensions, or `--template`
+        for a literal filename containing these characters.
+
+        Each `--glob` must select at least one regular file across all build roots
+        after exclusions. One file can satisfy several patterns. A typo or a pattern
+        whose matches are all excluded fails the build even if other entries succeed.
+        Repeat `--exclude` to filter discovered names. An exclusion ending in `/**`
+        skips the entire matching subtree: `drafts/**` skips `drafts` and everything
+        below it, whereas `drafts` alone does not exclude its children. Explicit
+        `--template` entries and literal includes are still loaded from excluded
+        paths. Exclusions are not a security boundary.
+
+        Discovery enumerates deterministically without following symbolic links.
+        Roots and directories visited during discovery must be readable and contain
+        at most 100,000 entries each. Skipped subtrees need not be readable.
+        Names are deduplicated; later roots win when loading each entry and include.
+        Membership is rediscovered on every preparation, so additions, removals, renames,
+        and overrides update the generated inventory on warm builds. Build roots resolve
+        relative to the consuming package and are not embedded in the generated factory.
+        Repeat `--runtime-root` for runtime search directories, relative to the process
+        working directory. Without these, configure runtime paths with `add-path` if needed.
+        Invalid syntax, invalid names and unavailable includes diagnose at build time.
+        Cycles are discovered once and rendering applies the same 64-level depth guard.
 
         The library exports the native generator through `consumer-tools`; Terrane builds
         and refreshes the tool as needed. The configured generated namespace exports
@@ -105,8 +121,7 @@ documentation:
       source: |-
         [consumers.template]
         tool = "streaky/template::template"
-        args = ["--namespace", "generated/template/my-app", "--root", "templates", "--runtime-root", "templates", "--template", "page.html"]
-        declarations = ["/my-app::main"]
+        args = ["--namespace", "generated/template/my-app", "--root", "templates", "--glob", "**/*.html", "--exclude", "drafts/**"]
       response: null
       diagnostic: null
       markdown: null
@@ -158,10 +173,11 @@ documentation:
 
         `generate-template-function(program, function-name)` validates the program but
         emits only the function declaration and body. If assembling the file yourself,
-        import `throwable` from `/core/errors` and the support symbols the body uses.
+        import `throwable` from `/core/errors`, `utf8` from `/core/encodings` for
+        buffered renderers, and the template support symbols the body uses.
         All caller-supplied renderer names must be single Terrane function identifiers,
         not qualified names, expressions, or names reserved by the generated code (such
-        as `make-template-engine` and `template-engine`). `template-identifier-valid(value)`
+        as `make-template-engine`, `utf8` and `template-engine`). `template-identifier-valid(value)`
         checks template identifier syntax; `template-include-name(token)` validates an include token
         and returns its literal filename. Parser, evaluator, and generator implementation
         helpers are private to the package namespace.

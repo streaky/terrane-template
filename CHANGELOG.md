@@ -6,8 +6,14 @@
   `terrane test`. The native suite replaces the Python harness and retains its
   generated sources and rebuild fixtures under `.trn/`.
 
-- Batch adjacent output in generated renderers so they copy the existing output
-  once per group rather than once per fragment, without changing evaluation order.
+- Discover compiled templates with `--glob` and filter them with `--exclude`.
+  Each glob must match a file after exclusions. The template tool no longer
+  needs a `declarations` list in the application manifest.
+- Reuse a UTF-8 output buffer in compiled renderers instead of copying the
+  accumulated output for each group. Short, straight-line templates return
+  their result directly.
+- The generator functions now reject `utf8` as a renderer name because it
+  conflicts with the encoding imported by buffered renderers.
 
 - Borrow parsed tokens during rendering and source generation, avoid a second
   renderer or widget lookup, and skip UTF-8 copies when scanning simple template

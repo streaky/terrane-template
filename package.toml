@@ -5,8 +5,9 @@ rust-toolchain = "pinned"
 [namespaces]
 "streaky/template" = "src"
 
-[consumer-tools]
-template = "consumer/package.toml"
+[consumer-tools.template]
+path = "consumer/package.toml"
+selection = "files"
 
 [profile]
 capabilities = ["filesystem"]

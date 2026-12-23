@@ -80,12 +80,14 @@ private function generate; request document-value
     roots list of string = list;
     runtime-roots list of string = list;
     entries list of string = list;
+    patterns list of string = list;
+    exclusions list of string = list;
     output-namespace string = ''
     namespace-seen bool = false
     index int = 0
     while index < args.length
         argument = args[index].text
-        if argument == '--root' or argument == '--runtime-root' or argument == '--template' or argument == '--namespace'
+        if argument == '--root' or argument == '--runtime-root' or argument == '--template' or argument == '--glob' or argument == '--exclude' or argument == '--namespace'
             if index + 1 >= args.length
                 fail; 'missing value for ' + argument
             value = args[index + 1].text
@@ -100,6 +102,12 @@ private function generate; request document-value
             else if argument == '--template'
                 check-template-name; value
                 entries.append; value
+            else if argument == '--glob'
+                check-pattern; value
+                patterns.append; value
+            else if argument == '--exclude'
+                check-pattern; value
+                exclusions.append; value
             else
                 if namespace-seen
                     fail; '--namespace may be supplied only once'
@@ -115,8 +123,11 @@ private function generate; request document-value
         fail; '--namespace is required and must be a canonical safe namespace'
     if roots.length == 0
         fail; 'at least one --root is required'
-    if entries.length == 0
-        fail; 'at least one --template entry is required'
+    if entries.length == 0 and patterns.length == 0
+        fail; 'at least one --template or --glob entry is required'
+    if patterns.length > 0
+        for name in (discover-templates; roots, patterns, exclusions)
+            entries.append; name
     loader = instance template-loader;
     for root in roots
         loader.add-path; root

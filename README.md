@@ -24,7 +24,7 @@ The rest of the page loops over people, includes a [person partial](demo/templat
 
 ## Choose when to render from source
 
-- **Compile the templates you ship.** List entry templates in your [application manifest](demo/package.toml). The build follows their literal includes and generates a renderer for each file. Use the generated `make-template-engine` factory and call `fetch` by name. Compiled rendering is the default and never falls back to disk.
+- **Compile the templates you ship.** List entry templates or discover them with `--glob` in your [application manifest](demo/package.toml). The build follows their literal includes and generates a renderer for each file. Use the generated `make-template-engine` factory and call `fetch` by name. Compiled rendering is the default and never falls back to disk.
 - **Read templates that can change.** Set a runtime search path and pass `'dynamic'` to `fetch` to reread a file for that call. For text already in memory, `render` parses the string directly. See the [engine reference](docs/src/records/api/template-engine.yaml) for mode selection and reusable parsed templates.
 
 Both modes support interpolation, conditionals, loops, includes, and registered widgets. HTML and XML filenames select HTML escaping for interpolated values; plain-text filenames do not. Template authors and search roots are trusted. Widget output is inserted verbatim, so escape untrusted values for their destination context. See [syntax and safety](docs/src/records/guides/syntax-and-safety.yaml) before accepting external data.

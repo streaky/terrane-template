@@ -2,6 +2,18 @@ namespace streaky/template
 
 from /core/collections import list, map, range
 
+private constant output-group-limit = 12
+
+# Small straight-line templates can return their string expression directly.
+private function single-output-group bool; program ref parsed-template
+    tokens = ref program.tokens
+    if tokens.length > output-group-limit
+        return false
+    for token in tokens
+        if token.kind == 'if' or token.kind == 'for'
+            return false
+    return true
+
 public function generate-template-function string; program parsed-template, function-name string
     validate-program; program
     check-renderer-name; function-name
@@ -17,6 +29,7 @@ private class generation-imports
     boolean bool
     empty bool
     output bool
+    buffered bool
     loop-context bool
     error bool
 
@@ -34,6 +47,8 @@ private class generation-imports
                 this.field = true
 
     mutable function observe-program; program ref parsed-template
+        if not (single-output-group; program)
+            this.buffered = true
         tokens = ref program.tokens
         for token-index in (range; 0, tokens.length)
             token = ref tokens[token-index]
@@ -97,7 +112,7 @@ private function check-renderer-name; function-name string
         case 'int8', 'int16', 'int32', 'int64', 'int128', 'uint8', 'uint16', 'uint32', 'uint64', 'uint128', 'float32', 'float64'
             throw template-error; 'invalid renderer function name'
         # The factory and its local engine, plus all possible generated renderer imports.
-        case 'make-template-engine', 'engine', 'throwable', 'template-engine', 'template-value', 'check-template-depth'
+        case 'make-template-engine', 'engine', 'throwable', 'utf8', 'template-engine', 'template-value', 'check-template-depth'
             throw template-error; 'renderer function name conflicts with generated code: ' + function-name
         case 'template-error', 'empty-value', 'bool-value', 'template-loop-context', 'text-value', 'format-template-value', 'template-lookup', 'template-field'
             throw template-error; 'renderer function name conflicts with generated code: ' + function-name
@@ -110,7 +125,10 @@ private function check-unique-template-name; names mutable ref (map of string, b
     names.set; name, true
 
 private function renderer-import-source string; imports ref generation-imports
-    source = "from /core/errors import throwable\nfrom /streaky/template import template-engine, template-value, check-template-depth"
+    source = "from /core/errors import throwable\n"
+    if imports.buffered
+        source = source + "from /core/encodings import utf8\n"
+    source = source + 'from /streaky/template import template-engine, template-value, check-template-depth'
     if imports.error
         source = source + ', template-error'
     if imports.empty
@@ -208,6 +226,11 @@ private function loop-boundary int; token ref template-token
         return token.alternate
     return token.end
 
+# A string concatenation copies its receiver even when moved. A moved byte
+# buffer can grow in place, and each group contains only complete UTF-8 text.
+private function append-group-source string; expression ref string
+    return 'output = (move output).concat; ((' + expression + ").encode; utf8)\n"
+
 private function generate-range string; program ref parsed-template, function-name string, context-name string, start int, finish int, indent-level int, top-level bool
     source = ''
     tokens = ref program.tokens
@@ -216,8 +239,11 @@ private function generate-range string; program ref parsed-template, function-na
     while indent-index < indent-level
         indent = indent + '    '
         indent-index = indent-index + 1
+    direct = top-level and (single-output-group; program)
     if top-level
-        source = 'function ' + function-name + " string throws throwable; engine ref template-engine, context map of string, template-value, depth int\n    output string = ''\n    check-template-depth; depth\n"
+        source = 'function ' + function-name + " string throws throwable; engine ref template-engine, context map of string, template-value, depth int\n    check-template-depth; depth\n"
+        if not direct
+            source = source + "    output bytes = b''\n"
         has-output bool = false
         for token in tokens
             if token.kind == 'output'
@@ -229,16 +255,21 @@ private function generate-range string; program ref parsed-template, function-na
     output-count int = 0
     while cursor < finish
         token = ref tokens[cursor]
+        if token.kind == 'comment'
+            cursor = cursor + 1
+            continue
         operand = generated-output-operand; token, context-name, indent-level
-        if operand != none
-            output-parts = output-parts + ' + ' + operand
-            output-count = output-count + 1
         # Flatten straight-line output without creating unbounded expression trees.
-        if output-count > 0 and (output-count == 12 or operand == none)
-            source = source + indent + 'output = output' + output-parts + "\n"
+        if not direct and output-count > 0 and (output-count == output-group-limit or operand == none)
+            source = source + indent + (append-group-source; output-parts)
             output-parts = ''
             output-count = 0
         if operand != none
+            if output-count == 0
+                output-parts = move operand
+            else
+                output-parts = output-parts + ' + ' + operand
+            output-count = output-count + 1
             cursor = cursor + 1
             continue
         switch token.kind
@@ -272,10 +303,14 @@ private function generate-range string; program ref parsed-template, function-na
                     source = source + (generate-range; program, function-name, context-name, (token.alternate + 1), token.end, (indent-level + 1), false)
                 cursor = token.end
         cursor = cursor + 1
+    if direct
+        if output-count == 0
+            output-parts = "''"
+        return source + indent + 'return ' + output-parts + "\n"
     if output-count > 0
-        source = source + indent + 'output = output' + output-parts + "\n"
+        source = source + indent + (append-group-source; output-parts)
     if top-level
-        source = source + "    return output\n"
+        source = source + "    return (move output).decode; utf8\n"
     return source
 
 private function generated-output-operand string|none; token ref template-token, context-name string, indent-level int
