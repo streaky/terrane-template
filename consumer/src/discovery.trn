@@ -1,6 +1,6 @@
 namespace streaky-template-consumer
 
-from /core/collections import list
+from /core/collections import list, range
 from /core/encodings import utf8
 from /core/filesystem import filesystem-capability, filesystem-list-directory, filesystem-symlink-metadata
 from /core/filesystem/paths import path
@@ -71,11 +71,23 @@ function check-pattern; pattern string
     for part in (pattern.split; '/')
         if (part.contains; '**') and part != '**'
             discovery-fail; 'invalid glob pattern: ' + pattern + ' (use ** as a complete path component)'
-        if (part.contains; '?') or (part.contains; '[') or (part.contains; ']')
+        if (part.contains; '?') or (part.contains; '[') or (part.contains; ']') or (part.contains; '{') or (part.contains; '}')
             discovery-fail; 'invalid glob pattern: ' + pattern + ' (only * and ** are supported)'
+
+private function excluded bool; exclusions ref list of string, name string, directory bool
+    for pattern in exclusions
+        # Matching the directory's own name is not enough to exclude its children.
+        if directory and pattern != '**' and not (pattern.contains.end; '/**')
+            continue
+        if matches-pattern; pattern, name
+            return true
+    return false
 
 function discover-templates list of string; roots list of string, patterns list of string, exclusions list of string
     found list of string = list;
+    matched list of bool = list;
+    for _pattern in patterns
+        matched.append; false
     authority = filesystem-capability;
     for root in roots
         directories list of string = list; ''
@@ -101,22 +113,26 @@ function discover-templates list of string; roots list of string, patterns list 
                 if metadata.kind == 'directory'
                     for pattern in patterns
                         if matches-pattern; pattern, name, true
-                            directories.append; name
+                            if not (excluded; exclusions, name, true)
+                                directories.append; name
                             break
                 else if metadata.kind == 'regular-file'
                     selected bool = false
-                    for pattern in patterns
-                        if matches-pattern; pattern, name
-                            selected = true
-                            break
-                    if selected
-                        for exclusion in exclusions
-                            if matches-pattern; exclusion, name
-                                selected = false
+                    # A single file can satisfy several globs, even in a later root.
+                    for slot in (range; 0, patterns.length)
+                        if selected and matched[slot]
+                            continue
+                        if matches-pattern; patterns[slot], name
+                            if not selected and (excluded; exclusions, name, false)
                                 break
+                            matched.set; slot, true
+                            selected = true
                     if selected
                         check-template-name; name
                         found.append; name
             index = index + 1
+    for slot in (range; 0, patterns.length)
+        if not matched[slot]
+            discovery-fail; '--glob matched no files after exclusions: ' + patterns[slot]
     found.sort;
     return found

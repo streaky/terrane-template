@@ -65,7 +65,7 @@ function build-consumer-test-fixture string; manifest string
     output = built.stdout.decode; utf8
     return output.trim;
 
-private function consumer-error-message string; response document-value
+function consumer-error-message string; response document-value
     sources = response.field; 'generated_sources'
     assert-equal-string; sources.value.kind, 'list'
     assert-equal-int; (sources.value.length;), 0
@@ -115,6 +115,30 @@ function test-consumer-reports-argument-and-template-errors;
 
     response = protocol-response; executable, args, fixtures + '/invalid-include-name'
     assert-equal-string; (consumer-error-message; response), 'invalid template name: /abs; included by template child.html at byte 1; included by template entry.html at byte 0'
+
+function test-consumer-rejects-unsupported-glob-syntax;
+    root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    for option in (list; '--glob', '--exclude')
+        for pattern in (list; '?.txt', '[ab].txt', 'a].txt', '*.{html,htm}', '*{.txt', '*}.txt')
+            args = list; '--namespace', 'generated/test', '--root', 'templates', '--glob', '*.txt', option, pattern
+            message = consumer-error-message; (protocol-response; executable, args, root)
+            assert; (message.contains; 'invalid glob pattern: ' + pattern)
+
+function test-consumer-requires-each-glob-to-select-a-file;
+    root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    args = list; '--namespace', 'generated/test', '--root', 'templates', '--glob', '*.htlm'
+    message = consumer-error-message; (protocol-response; executable, args, root)
+    assert; (message.contains; '--glob matched no files after exclusions: *.htlm')
+
+    mixed = list; '--namespace', 'generated/test', '--root', 'templates', '--template', 'plain.txt', '--glob', '*.txt', '--glob', '*.htlm'
+    message = consumer-error-message; (protocol-response; executable, mixed, root)
+    assert; (message.contains; '--glob matched no files after exclusions: *.htlm')
+
+    filtered = list; '--namespace', 'generated/test', '--root', 'templates', '--glob', '*.txt', '--exclude', '*.txt'
+    message = consumer-error-message; (protocol-response; executable, filtered, root)
+    assert; (message.contains; '--glob matched no files after exclusions: *.txt')
 
 function test-consumer-emits-distinct-renderers-and-one-registry;
     suite-root = consumer-test-suite-root;

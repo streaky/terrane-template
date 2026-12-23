@@ -311,6 +311,56 @@ function test-consumer-discovers-and-reuses-template-inventory throws throwable;
     explicit = protocol-response; executable, shallow, workspace
     assert-equal-string; ((discovery-unit; explicit, 'render-templates-ignored-html').field; 'source').value.kind, 'string'
 
+function test-consumer-matches-overlapping-globs-across-roots throws throwable;
+    root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    authority = filesystem-capability;
+    temporary = filesystem-create-temporary-directory; authority
+    workspace = (temporary.location;).text
+    prepare-fixture-directory; authority, workspace + '/first/deep/other'
+    prepare-fixture-directory; authority, workspace + '/second/sub/deep/deep'
+    replace-template; authority, workspace + '/first/deep/top.html', b'top'
+    replace-template; authority, workspace + '/first/deep/other/skip.html', b'skip'
+    replace-template; authority, workspace + '/second/sub/deep/deep/leaf.html', b'leaf'
+    args = list;
+        '--namespace', 'generated/test', '--root', 'first', '--root', 'second',
+        '--glob', '**/deep/*.html', '--exclude', 'deep'
+    response = protocol-response; executable, args, workspace
+    assert-equal-int; ((response.field; 'generated_sources').value.length;), 3
+    assert-equal-string; (discovery-unit; response, 'render-templates-deep-dir-top-html').kind, 'map'
+    assert-equal-string; (discovery-unit; response, 'render-templates-sub-dir-deep-dir-deep-dir-leaf-html').kind, 'map'
+    assert-equal-string; (discovery-unit; response, 'render-templates-deep-dir-other-dir-skip-html').kind, 'none'
+    args.append; '--glob'
+    args.append; '**/leaf.html'
+    overlapping = protocol-response; executable, args, workspace
+    assert-equal-int; ((overlapping.field; 'generated_sources').value.length;), 3
+    assert-equal-string; (discovery-unit; overlapping, 'render-templates-sub-dir-deep-dir-deep-dir-leaf-html').kind, 'map'
+
+function test-consumer-prunes-recursively-excluded-directories throws throwable;
+    root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    authority = filesystem-capability;
+    temporary = filesystem-create-temporary-directory; authority
+    workspace = (temporary.location;).text
+    prepare-fixture-directory; authority, workspace + '/drafts/secret'
+    replace-template; authority, workspace + '/page.html', ("{{% include 'drafts/footer.html' %}}".encode; utf8)
+    replace-template; authority, workspace + '/drafts/footer.html', b'footer'
+    replace-template; authority, workspace + '/drafts/page.html', b'draft'
+    # A non-UTF-8 filename makes listing fail even for a privileged test runner.
+    options = instance process-options;
+    options.directory = workspace
+    created = run-process; '/bin/sh', (list; '-c', ': > "drafts/secret/$(printf \'\\377\')"'), options, timeout-ms = 5000
+    assert; (consumer-process-succeeded; created.status.exit-code)
+    args = list; '--namespace', 'generated/test', '--root', '.', '--glob', '**/*.html'
+    unfiltered = protocol-response; executable, args, workspace
+    assert; ((consumer-error-message; unfiltered).contains; "cannot list template directory './drafts/secret'")
+    args.append; '--exclude'
+    args.append; 'drafts/**'
+    response = protocol-response; executable, args, workspace
+    assert-equal-string; (discovery-unit; response, 'render-templates-page-html').kind, 'map'
+    assert-equal-string; (discovery-unit; response, 'render-templates-drafts-dir-footer-html').kind, 'map'
+    assert-equal-string; (discovery-unit; response, 'render-templates-drafts-dir-page-html').kind, 'none'
+
 function test-warm-build-rediscovers-template-membership throws throwable;
     root = consumer-test-suite-root;
     consumer = build-consumer-test-fixture; root + '/../../consumer/package.toml'

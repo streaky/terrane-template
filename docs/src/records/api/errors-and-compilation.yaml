@@ -66,12 +66,22 @@ documentation:
         search roots, and select entries with repeatable `--template` and `--glob`.
         Patterns match logical names relative to each root: `*.html` is shallow and
         `**/*.html` includes nested files. `*` matches within one component and `**` is
-        a whole component; other wildcard syntax is rejected. Repeat `--exclude` to
-        exclude glob-discovered names. Explicit `--template` entries and literal includes
-        are not excluded. Exclusions are not a security boundary.
+        a whole component. Both `--glob` and `--exclude` reject `?`, brackets and
+        braces. Use separate patterns for different extensions, or `--template`
+        for a literal filename containing these characters.
 
-        Discovery enumerates deterministically without following symbolic links, and
-        requires readable roots and directories (at most 100,000 entries per directory).
+        Each `--glob` must select at least one regular file across all build roots
+        after exclusions. One file can satisfy several patterns. A typo or a pattern
+        whose matches are all excluded fails the build even if other entries succeed.
+        Repeat `--exclude` to filter discovered names. An exclusion ending in `/**`
+        skips the entire matching subtree: `drafts/**` skips `drafts` and everything
+        below it, whereas `drafts` alone does not exclude its children. Explicit
+        `--template` entries and literal includes are still loaded from excluded
+        paths. Exclusions are not a security boundary.
+
+        Discovery enumerates deterministically without following symbolic links.
+        Roots and directories visited during discovery must be readable and contain
+        at most 100,000 entries each. Skipped subtrees need not be readable.
         Names are deduplicated; later roots win when loading each entry and include.
         Membership is rediscovered on every preparation, so additions, removals, renames,
         and overrides update the generated inventory on warm builds. Build roots resolve
