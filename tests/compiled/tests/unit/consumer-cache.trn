@@ -1,12 +1,12 @@
 namespace template-compiled-tests
 
-from /core/collections import list
-from /core/documents import document-value
+from /core/collections import list, range
+from /core/documents import document-value, make-document-none
 from /core/documents/json import default-json-options, parse-json
 from /core/filesystem import
     filesystem, filesystem-capability, filesystem-create-directories,
-    filesystem-create-temporary-directory, filesystem-list-directory, filesystem-metadata, filesystem-read-bounded,
-    filesystem-write-atomic
+    filesystem-create-temporary-directory, filesystem-create-symlink, filesystem-list-directory,
+    filesystem-metadata, filesystem-read-bounded, filesystem-remove, filesystem-rename, filesystem-write-atomic
 from /core/filesystem/paths import path
 from /core/process/child import process-options, run-process
 from /core/testing import
@@ -249,3 +249,99 @@ function test-transitive-include-only-invalidation throws throwable;
     # Keep the staged manifest two levels below the library, but isolate each run.
     workspace = filesystem-create-temporary-directory; authority, (instance path; cache)
     check-transitive-include-invalidation; source, (workspace.location;).text, consumer
+
+private function discovery-unit document-value; response document-value, identity string
+    sources = response.field; 'generated_sources'
+    for index in (range; 0, (sources.value.length;))
+        item = sources.value.item; index
+        if (item.value.field; 'identity').value.scalar == identity
+            return item.value
+    return make-document-none;
+
+function test-consumer-discovers-and-reuses-template-inventory throws throwable;
+    root = consumer-test-suite-root;
+    executable = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    authority = filesystem-capability;
+    cache = root + '/../../.trn'
+    prepare-fixture-directory; authority, cache
+    temporary = filesystem-create-temporary-directory; authority, (instance path; cache)
+    workspace = (temporary.location;).text
+    prepare-fixture-directory; authority, workspace + '/first/nested'
+    prepare-fixture-directory; authority, workspace + '/second'
+    replace-template; authority, workspace + '/first/page.html', b'old'
+    replace-template; authority, workspace + '/second/page.html', ("new{{% include 'partial.txt' %}}".encode; utf8)
+    replace-template; authority, workspace + '/first/partial.txt', b'partial'
+    replace-template; authority, workspace + '/first/nested/child.html', b'child'
+    replace-template; authority, workspace + '/first/ignored.html', b'ignored'
+    linked = filesystem-create-symlink; authority, (instance path; workspace + '/first/nested'), (instance path; workspace + '/first/link')
+    assert; not linked.failed
+    args = list; '--namespace', 'generated/test', '--root', 'first', '--root', 'second', '--glob', '**/*.html', '--exclude', 'ignored.html'
+    cold = protocol-response; executable, args, workspace, '{"format":1,"declarations":[],"preparation":{"reusable_sources":{}}}'
+    sources = cold.field; 'generated_sources'
+    assert-equal-int; (sources.value.length;), 4
+    page = discovery-unit; cold, 'render-templates-page-html'
+    child = discovery-unit; cold, 'render-templates-nested-dir-child-html'
+    partial = discovery-unit; cold, 'render-templates-partial-txt'
+    assert; ((page.field; 'source').value.scalar.contains; 'new')
+    assert-equal-string; (child.field; 'source').value.kind, 'string'
+    assert-equal-string; (partial.field; 'source').value.kind, 'string'
+    assert-equal-string; (discovery-unit; cold, 'render-templates-link-dir-child-html').kind, 'none'
+    request = '{"format":1,"declarations":[],"preparation":{"reusable_sources":{"render-templates-page-html":' + (page.field; 'cache_metadata').value.encoded + ',"render-templates-nested-dir-child-html":' + (child.field; 'cache_metadata').value.encoded + ',"render-templates-partial-txt":' + (partial.field; 'cache_metadata').value.encoded + '}}}'
+    warm = protocol-response; executable, args, workspace, request
+    assert-bodyless-hit; (discovery-unit; warm, 'render-templates-page-html')
+    assert-bodyless-hit; (discovery-unit; warm, 'render-templates-nested-dir-child-html')
+    assert-bodyless-hit; (discovery-unit; warm, 'render-templates-partial-txt')
+    replace-template; authority, workspace + '/first/added.html', b'added'
+    renamed = filesystem-rename; authority, (instance path; workspace + '/first/nested/child.html'), (instance path; workspace + '/first/nested/renamed.html')
+    assert; not renamed.failed
+    removed = filesystem-remove; authority, (instance path; workspace + '/second/page.html')
+    assert; not removed.failed
+    changed = protocol-response; executable, args, workspace, request
+    assert-equal-string; (discovery-unit; changed, 'render-templates-nested-dir-child-html').kind, 'none'
+    assert-equal-string; ((discovery-unit; changed, 'render-templates-nested-dir-renamed-html').field; 'source').value.kind, 'string'
+    assert-equal-string; ((discovery-unit; changed, 'render-templates-added-html').field; 'source').value.kind, 'string'
+    assert; (((discovery-unit; changed, 'render-templates-page-html').field; 'source').value.scalar.contains; 'old')
+    assert-equal-string; (discovery-unit; changed, 'render-templates-partial-txt').kind, 'none'
+    shallow = list; '--namespace', 'generated/test', '--root', 'first', '--glob', '*.html', '--exclude', 'ignored.html'
+    shallow-response = protocol-response; executable, shallow, workspace
+    assert-equal-string; (discovery-unit; shallow-response, 'render-templates-nested-dir-renamed-html').kind, 'none'
+    assert-equal-string; (discovery-unit; shallow-response, 'render-templates-ignored-html').kind, 'none'
+    shallow.append; '--template'
+    shallow.append; 'ignored.html'
+    explicit = protocol-response; executable, shallow, workspace
+    assert-equal-string; ((discovery-unit; explicit, 'render-templates-ignored-html').field; 'source').value.kind, 'string'
+
+function test-warm-build-rediscovers-template-membership throws throwable;
+    root = consumer-test-suite-root;
+    consumer = build-consumer-test-fixture; root + '/../../consumer/package.toml'
+    authority = filesystem-capability;
+    cache = root + '/../../.trn'
+    prepare-fixture-directory; authority, cache
+    temporary = filesystem-create-temporary-directory; authority, (instance path; cache)
+    workspace = (temporary.location;).text
+    source = root + '/../invalidation'
+    prepare-fixture-directory; authority, workspace + '/src'
+    prepare-fixture-directory; authority, workspace + '/templates'
+    replace-template; authority, workspace + '/package.toml', (read-fixture-file; authority, source + '/discovery-package.toml')
+    replace-template; authority, workspace + '/consumer-executable', ((consumer + "\n").encode; utf8)
+    stage-consumer-fixture; authority, source, workspace, 'src/main.trn'
+    stage-consumer-fixture; authority, source, workspace, 'templates/literal.txt'
+    assert-equal-bytes; (render-consumer-regression; workspace), b'entry\nentry\n'
+    replace-template; authority, workspace + '/templates/extra.txt', b'extra'
+    assert-equal-bytes; (render-consumer-regression; workspace), b'entry\nentry\n'
+    added = read-fixture-json; authority, workspace + '/consumer-response.json'
+    assert-bodyless-hit; (discovery-unit; added, 'render-templates-literal-txt')
+    assert-equal-string; ((discovery-unit; added, 'render-templates-extra-txt').field; 'source').value.kind, 'string'
+    renamed = filesystem-rename; authority, (instance path; workspace + '/templates/extra.txt'), (instance path; workspace + '/templates/renamed.txt')
+    assert; not renamed.failed
+    assert-equal-bytes; (render-consumer-regression; workspace), b'entry\nentry\n'
+    changed = read-fixture-json; authority, workspace + '/consumer-response.json'
+    assert-bodyless-hit; (discovery-unit; changed, 'render-templates-literal-txt')
+    assert-equal-string; (discovery-unit; changed, 'render-templates-extra-txt').kind, 'none'
+    assert-equal-string; ((discovery-unit; changed, 'render-templates-renamed-txt').field; 'source').value.kind, 'string'
+    removed = filesystem-remove; authority, (instance path; workspace + '/templates/renamed.txt')
+    assert; not removed.failed
+    assert-equal-bytes; (render-consumer-regression; workspace), b'entry\nentry\n'
+    final-response = read-fixture-json; authority, workspace + '/consumer-response.json'
+    assert-bodyless-hit; (discovery-unit; final-response, 'render-templates-literal-txt')
+    assert-equal-string; (discovery-unit; final-response, 'render-templates-renamed-txt').kind, 'none'

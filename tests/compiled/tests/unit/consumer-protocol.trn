@@ -94,7 +94,9 @@ function test-consumer-reports-argument-and-template-errors;
     cases.append; (list; '--unknown')
     cases.append; (list; '--root')
     cases.append; (list; '--namespace', 'generated/test', '--runtime-root', '')
-    expected list of string = list; '--namespace', '--root', '--template', '--namespace', '--unknown', '--root', '--runtime-root'
+    cases.append; (list; '--namespace', 'generated/test', '--root', '.', '--glob', 'a/**b')
+    cases.append; (list; '--namespace', 'generated/test', '--root', 'missing-template-directory', '--glob', '*.html')
+    expected list of string = list; '--namespace', '--root', '--template', '--namespace', '--unknown', '--root', '--runtime-root', 'invalid glob pattern', 'cannot list template directory'
     for index in (range; 0, cases.length)
         response = protocol-response; executable, cases[index], '.'
         message = consumer-error-message; response
